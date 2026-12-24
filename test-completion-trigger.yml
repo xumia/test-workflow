@@ -17,6 +17,11 @@ variables:
   ENDPOINT: build
   TestVar1: 0
 parameters:
+# For build/328, migrate callers to this parameter and remove the legacy
+# queue-time TestSuite override in Azure DevOps before rollout.
+- name: TestSuiteLength
+  type: number
+  default: 0
 - name: testParameter1
   type: string
   default: "0"
@@ -37,13 +42,30 @@ stages:
     - checkout: self
       displayName: "Checkout test-workflow"
     - script: |
-        echo Test2
-        echo TestSuite=$(TestSuite)
-        echo testParameter1=${{ convertToJson(parameters.testParameter1) }}
-        echo testParameter2='${{ convertToJson(parameters.testParameter2) }}'
-        mkdir $(Build.ArtifactStagingDirectory)/sbom
-        set
+        set -euo pipefail
+        for length in "$TEST_SUITE_LENGTH" "$TEST_PARAMETER_1_LENGTH" "$TEST_PARAMETER_2_LENGTH"; do
+          if [[ ! "$length" =~ ^(0|[1-9][0-9]{0,4})$ ]] || (( length > 32768 )); then
+            echo 'Diagnostic lengths must be integers between 0 and 32768.' >&2
+            exit 1
+          fi
+        done
+        printf 'TestSuiteLength: %s characters\n' "$TEST_SUITE_LENGTH"
+        printf 'testParameter1: string, %s characters\n' "$TEST_PARAMETER_1_LENGTH"
+        printf 'testParameter2: %s, %s serialized characters\n' "$TEST_PARAMETER_2_TYPE" "$TEST_PARAMETER_2_LENGTH"
+        mkdir "$ARTIFACT_STAGING_DIR/sbom"
       displayName: "Test2"
+      # Diagnostic inputs are template-expanded summaries, not queue-time variables.
+      env:
+        TEST_SUITE_LENGTH: ${{ parameters.TestSuiteLength }}
+        TEST_PARAMETER_1_LENGTH: ${{ length(parameters.testParameter1) }}
+        TEST_PARAMETER_2_LENGTH: ${{ length(convertToJson(parameters.testParameter2)) }}
+        ${{ if startsWith(convertToJson(parameters.testParameter2), '[') }}:
+          TEST_PARAMETER_2_TYPE: list
+        ${{ elseif startsWith(convertToJson(parameters.testParameter2), '{') }}:
+          TEST_PARAMETER_2_TYPE: mapping
+        ${{ else }}:
+          TEST_PARAMETER_2_TYPE: scalar
+        ARTIFACT_STAGING_DIR: $(Build.ArtifactStagingDirectory)
     - task: ManifestGeneratorTask@0
       inputs:
         BuildDropPath: '$(Build.SourcesDirectory)'
